@@ -28,25 +28,27 @@
     --shadow:0 2px 10px rgba(30,80,110,.14);
   }
   @media (prefers-color-scheme: dark){
+    /* phone dark mode: soft peachy-pink ground so the green blocked
+       cells stand out clearly, with dark text on near-white cells */
     :root{
-      --bg:#0f2436;
-      --paper:#17344a;
-      --ink:#e8f4fc;
-      --muted:#a7c3d6;
-      --line:#33566e;
-      --cell:#1b3a52;
-      --black:#27543f;
-      --accent:#6fc3ec;
-      --accent-ink:#0b2a3f;
-      --word:#24506e;
-      --current:#2f6b93;
-      --ok:#33512e;
-      --ng:#5e2f2b;
-      --hint:#5c4517;
-      --hint-ink:#ffe1a3;
-      --star:#ffd166;
-      --card:#14304a;
-      --shadow:0 2px 10px rgba(0,0,0,.4);
+      --bg:#ffd3c2;
+      --paper:#fff7f0;
+      --ink:#472b28;
+      --muted:#74463d;
+      --line:#dfa08c;
+      --cell:#fffdf9;
+      --black:#69c47c;
+      --accent:#9c2f52;
+      --accent-ink:#ffffff;
+      --word:#ffe3ac;
+      --current:#ffbfa6;
+      --ok:#bfe3b0;
+      --ng:#f4a79e;
+      --hint:#fbe3ae;
+      --hint-ink:#7c4d00;
+      --star:#c77400;
+      --card:#ffe9dc;
+      --shadow:0 2px 10px rgba(120,60,40,.18);
     }
   }
   *{box-sizing:border-box}
@@ -137,6 +139,16 @@
   .cell.current .num{color:var(--ink)}
   .cell.hint-filled{background:var(--hint)}
   .cell.hint-filled .kana{color:var(--hint-ink);font-weight:700}
+  .cell.wrong-flash{background:#f2a49b}
+  .cell.wrong-flash .kana{color:#5b1f1a;animation:wrong-shake .45s ease-in-out}
+  @keyframes wrong-shake{
+    0%,100%{transform:translate(0,2px)}
+    20%{transform:translate(-3px,2px)}
+    40%{transform:translate(3px,2px)}
+    60%{transform:translate(-2px,2px)}
+    80%{transform:translate(2px,2px)}
+  }
+  @media (prefers-reduced-motion:reduce){.cell.wrong-flash .kana{animation:none}}
 
   .choon-note{
     margin:8px 2px 0;text-align:center;font-size:13px;color:var(--muted);
@@ -334,7 +346,7 @@
   </div>
 
   <p class="message" id="message" aria-live="polite"></p>
-  <p class="howto">下のひらがなをタップして選んで、マスをタップすると吸着します。マスを先に選んでからひらがなをタップしても入ります。<br>入れた文字は、そのマスをタップすると戻ります。同じマスをもう一度タップするとヨコ／タテが切り替わります。小さい「ゃ・ゅ・ょ・っ」と「ー」も1マスです。</p>
+  <p class="howto">下のひらがなをタップして選んで、マスをタップすると吸着します。マスを先に選んでからひらがなをタップしても入ります。<br>入れた文字は、そのマスをタップすると戻ります。単語が全部入って、まちがっていると、その文字は下に戻ります。同じマスをもう一度タップするとヨコ／タテが切り替わります。小さい「ゃ・ゅ・ょ・っ」と「ー」も1マスです。</p>
 
   <div class="progress-row" aria-label="進み具合">
     <span>入れたマス</span>
@@ -452,6 +464,7 @@
   var st = states[0];
   var tileSel = null;    // kana tile currently picked from the palette
   var cellArmed = false; // a cell was tapped first: next tile tap snaps into it
+  var returningWord = false; // a wrong word is flashing before its letters return
 
   // progress (entries, flags, completion, stars) survives reload on this device
   var STORAGE_KEY = "jp-crossword-progress-v1";
@@ -555,6 +568,69 @@
       return s.entered[k] && norm(s.entered[k]) === norm(s.cellMap[k].answer);
     });
   }
+  function wordFilled(w){
+    return w.cells.every(function(c){ return !!st.entered[key(c.x, c.y)]; });
+  }
+  function wordCorrect(w){
+    return wordFilled(w) && w.cells.every(function(c){
+      return norm(st.entered[key(c.x, c.y)]) === norm(c.ch);
+    });
+  }
+  // When a placement finishes a word (ヨコ and/or タテ through the placed
+  // cell) and that word is wrong, flash it pale red, then return its
+  // letters to the tile pool. Hint-placed letters stay, as do letters
+  // shared with a crossing word that is already complete and correct.
+  // This never counts as using ヒント／答えを見る for ★ purposes.
+  function maybeAutoReturn(x, y){
+    if(returningWord || st.showAnswer) return false;
+    var cell = cellAt(x, y);
+    if(!cell) return false;
+    var otherDir = st.dir === "across" ? "down" : "across";
+    var wrong = [cell[st.dir], cell[otherDir]].filter(function(w){
+      return w && wordFilled(w) && !wordCorrect(w);
+    });
+    if(!wrong.length) return false;
+    var flashKeys = [], returnKeys = [], seen = {};
+    wrong.forEach(function(w){
+      w.cells.forEach(function(c){
+        var k = key(c.x, c.y);
+        if(seen[k]) return;
+        seen[k] = true;
+        flashKeys.push(k);
+        if(st.hintCells[k]) return;
+        var cc = st.cellMap[k];
+        var protectedByCrossing = [cc.across, cc.down].some(function(cw){
+          return cw && wordCorrect(cw);
+        });
+        if(!protectedByCrossing) returnKeys.push(k);
+      });
+    });
+    returningWord = true;
+    flashKeys.forEach(function(k){
+      if(cellEls[k]) cellEls[k].classList.add("wrong-flash");
+    });
+    setMessage("あれ、ちがうみたい。文字を下に戻します", true);
+    setTimeout(function(){
+      returnKeys.forEach(function(k){
+        delete st.entered[k];
+        delete st.marks[k];
+      });
+      flashKeys.forEach(function(k){
+        if(cellEls[k]) cellEls[k].classList.remove("wrong-flash");
+      });
+      returningWord = false;
+      tileSel = null;
+      if(returnKeys.length){
+        var first = st.cellMap[returnKeys[0]];
+        st.sel = {x:first.x, y:first.y};
+        if(!first[st.dir]) st.dir = first.across ? "across" : "down";
+        cellArmed = true;
+      }
+      setMessage("ちがっていたので、文字を下に戻しました", true);
+      afterEdit();
+    }, 850);
+    return true;
+  }
   // ★ is earned by completing without the ヒント button and without 答えを見る.
   // Once earned it is never taken away; 答え合わせ does not affect it.
   function updateCompletion(s){
@@ -583,6 +659,7 @@
   }
 
   function goFace(i){
+    if(returningWord) return;
     loadFace(i);
     jumpMessage.textContent = "";
     window.scrollTo({top:0, behavior:"smooth"});
@@ -736,6 +813,7 @@
     }
   }
   function onTileTap(ch){
+    if(returningWord) return;
     if(remainingCount(ch) <= 0) return;
     if(!st.showAnswer && cellArmed){
       if(st.hintCells[key(st.sel.x, st.sel.y)]){
@@ -759,7 +837,6 @@
     tileSel = remainingCount(ch) > 0 ? ch : null;
     cellArmed = false;
     setMessage("");
-    advanceSel();
     afterEdit();
     var el = cellEls[key(x, y)];
     if(el){
@@ -767,6 +844,10 @@
       void el.offsetWidth;
       el.classList.add("snap");
       setTimeout(function(){ el.classList.remove("snap"); }, 260);
+    }
+    if(!maybeAutoReturn(x, y)){
+      advanceSel();
+      render();
     }
   }
   function advanceSel(){
@@ -914,6 +995,7 @@
   }
 
   function selectWord(w, focusFirstEmpty){
+    if(returningWord) return;
     st.dir = w.dir;
     var target = w.cells[0];
     if(focusFirstEmpty){
@@ -927,6 +1009,7 @@
   }
 
   function onCellTap(x,y){
+    if(returningWord) return;
     var c = cellAt(x,y);
     if(!c) return;
     var k = key(x,y);
@@ -974,6 +1057,7 @@
   }
 
   function onClueCardTap(dirName){
+    if(returningWord) return;
     var c = cellAt(st.sel.x, st.sel.y);
     if(!c || !c[dirName] || st.dir === dirName) return;
     st.dir = dirName;
@@ -991,6 +1075,7 @@
   }
 
   document.getElementById("checkBtn").addEventListener("click", function(){
+    if(returningWord) return;
     var correct = 0, filled = 0;
     Object.keys(st.cellMap).forEach(function(k){
       if(st.entered[k]){
@@ -1012,6 +1097,7 @@
   });
 
   document.getElementById("hintBtn").addEventListener("click", function(){
+    if(returningWord) return;
     var c = cellAt(st.sel.x, st.sel.y);
     if(!c) return;
     st.hintUsed = true;
@@ -1033,6 +1119,7 @@
 
   var overlay = document.getElementById("confirmOverlay");
   document.getElementById("clearBtn").addEventListener("click", function(){
+    if(returningWord) return;
     overlay.classList.add("show");
     document.getElementById("confirmCancel").focus();
   });
@@ -1055,12 +1142,14 @@
   });
 
   answerBtn.addEventListener("click", function(){
+    if(returningWord) return;
     st.showAnswer = !st.showAnswer;
     if(st.showAnswer) st.answerViewed = true;
     render();
   });
 
   document.addEventListener("keydown", function(e){
+    if(returningWord) return;
     if(faceListOverlay.classList.contains("show")){
       if(e.key==="Escape") closeFaceList();
       return;
@@ -1121,15 +1210,19 @@
           setMessage("「" + ch + "」はもう残っていません", true);
           return;
         }
-        setCell(st.sel.x, st.sel.y, ch);
-        if(w){
-          var i2 = w.cells.findIndex(function(c){return c.x===st.sel.x && c.y===st.sel.y;});
-          if(i2 >= 0 && i2 < w.cells.length-1){
-            st.sel = {x:w.cells[i2+1].x, y:w.cells[i2+1].y};
-          }
-        }
+        var px = st.sel.x, py = st.sel.y;
+        setCell(px, py, ch);
         setMessage("");
         afterEdit();
+        if(!maybeAutoReturn(px, py)){
+          if(w){
+            var i2 = w.cells.findIndex(function(c){return c.x===px && c.y===py;});
+            if(i2 >= 0 && i2 < w.cells.length-1){
+              st.sel = {x:w.cells[i2+1].x, y:w.cells[i2+1].y};
+            }
+          }
+          render();
+        }
       }
     }
   });
